@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 .vscode/
 .streamlit/secrets.toml
+# Environment secrets
+.env
+.env.*
+!.env.example

@@ -4,3 +4,5 @@ pydantic
 matplotlib
 plotly
 streamlit
+pydantic-settings
+python-dotenv
