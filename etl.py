@@ -10,7 +10,7 @@ from typing import Optional
 # --------------------------------------------------
 
 class Settings(BaseSettings):
-    API_URL: str
+    API_URL: str = "https://archive-api.open-meteo.com/v1/archive"
     API_KEY: Optional[str] = None
 
     model_config = SettingsConfigDict(
