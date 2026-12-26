@@ -1,20 +1,26 @@
 
+import sqlite3
 import requests
 import pandas as pd
 
-from pydantic import BaseModel, ValidationError
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pathlib import Path
 from typing import Optional
+from pydantic import BaseModel, ValidationError, ConfigDict
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
 # --------------------------------------------------
 # PROJECT SETTINGS
 # --------------------------------------------------
+
+PROJECT_DIR = Path(__file__).resolve().parent
 
 class Settings(BaseSettings):
     API_URL: str = "https://archive-api.open-meteo.com/v1/archive"
     API_KEY: Optional[str] = None
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_DIR / ".env",
         env_file_encoding="utf-8",
         extra="ignore"
     )
@@ -23,7 +29,6 @@ class Settings(BaseSettings):
 settings = Settings()
 API_URL = settings.API_URL
 
-
 CITY = "Lahore"
 LATITUDE = 31.5204
 LONGITUDE = 74.3587
@@ -31,11 +36,17 @@ LONGITUDE = 74.3587
 START_DATE = "2025-10-01"
 END_DATE = "2026-09-30"
 
+CSV_PATH = PROJECT_DIR / "weather_lahore.csv"
+DB_PATH = PROJECT_DIR / "weather_lahore.db"
+
+
 # --------------------------------------------------
 # PYDANTIC VALIDATION MODEL
 # --------------------------------------------------
 
 class WeatherRecord(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     date: str
     temperature_max_c: Optional[float] = None
     temperature_min_c: Optional[float] = None
@@ -59,7 +70,6 @@ def extract_data():
         "longitude": LONGITUDE,
         "start_date": START_DATE,
         "end_date": END_DATE,
-
         "daily": [
             "weather_code",
             "temperature_2m_max",
@@ -68,7 +78,6 @@ def extract_data():
             "precipitation_sum",
             "wind_speed_10m_max"
         ],
-
         "timezone": "Asia/Karachi"
     }
 
@@ -78,7 +87,6 @@ def extract_data():
             params=parameters,
             timeout=30
         )
-
         response.raise_for_status()
 
         data = response.json()
@@ -87,10 +95,7 @@ def extract_data():
         return data
 
     except requests.exceptions.RequestException as error:
-
-        print("API ERROR:")
-        print(error)
-
+        print("API ERROR:", error)
         return None
 
 
@@ -102,55 +107,28 @@ def transform_data(data):
 
     print("\n========== TRANSFORM ==========")
 
-    if data is None:
-        return None
-
-    daily = data.get("daily")
-
-    if daily is None:
+    if data is None or "daily" not in data:
         print("No daily weather data found.")
         return None
 
+    daily = data["daily"]
+
     df = pd.DataFrame({
-
-        "date":
-            daily["time"],
-
-        "temperature_max_c":
-            daily["temperature_2m_max"],
-
-        "temperature_min_c":
-            daily["temperature_2m_min"],
-
-        "temperature_mean_c":
-            daily["temperature_2m_mean"],
-
-        "precipitation_mm":
-            daily["precipitation_sum"],
-
-        "wind_speed_max_kmh":
-            daily["wind_speed_10m_max"],
-
-        "weather_code":
-            daily["weather_code"]
+        "date": daily["time"],
+        "temperature_max_c": daily["temperature_2m_max"],
+        "temperature_min_c": daily["temperature_2m_min"],
+        "temperature_mean_c": daily["temperature_2m_mean"],
+        "precipitation_mm": daily["precipitation_sum"],
+        "wind_speed_max_kmh": daily["wind_speed_10m_max"],
+        "weather_code": daily["weather_code"]
     })
 
-    # Convert date column
     df["date"] = pd.to_datetime(df["date"])
 
-    # Remove duplicate dates
-    duplicates_before = df.duplicated(
-        subset=["date"]
-    ).sum()
+    duplicates = df.duplicated(subset=["date"]).sum()
+    df = df.drop_duplicates(subset=["date"])
+    df = df.sort_values("date").reset_index(drop=True)
 
-    df = df.drop_duplicates(
-        subset=["date"]
-    )
-
-    # Sort records
-    df = df.sort_values("date")
-
-    # Numerical columns
     numeric_columns = [
         "temperature_max_c",
         "temperature_min_c",
@@ -161,24 +139,20 @@ def transform_data(data):
     ]
 
     for column in numeric_columns:
-
         df[column] = pd.to_numeric(
             df[column],
             errors="coerce"
         )
 
-    # Additional useful columns
     df["temperature_range_c"] = (
-        df["temperature_max_c"]
-        - df["temperature_min_c"]
+        df["temperature_max_c"] - df["temperature_min_c"]
     )
 
     df["month"] = df["date"].dt.month_name()
-
     df["month_number"] = df["date"].dt.month
 
     print("Data transformed successfully!")
-    print("Duplicates removed:", duplicates_before)
+    print("Duplicate dates removed:", duplicates)
 
     return df
 
@@ -191,54 +165,52 @@ def validate_data(df):
 
     print("\n========== VALIDATE ==========")
 
-    valid = 0
-    invalid = 0
+    valid_records = []
+    invalid_records = []
 
-    for _, row in df.iterrows():
+    for index, row in df.iterrows():
 
         try:
-
-            WeatherRecord(
+            record = WeatherRecord(
                 date=row["date"].strftime("%Y-%m-%d"),
 
-                temperature_max_c=(
-                    None if pd.isna(row["temperature_max_c"])
-                    else float(row["temperature_max_c"])
-                ),
-
-                temperature_min_c=(
-                    None if pd.isna(row["temperature_min_c"])
-                    else float(row["temperature_min_c"])
-                ),
-
-                temperature_mean_c=(
-                    None if pd.isna(row["temperature_mean_c"])
-                    else float(row["temperature_mean_c"])
-                ),
-
-                precipitation_mm=(
-                    None if pd.isna(row["precipitation_mm"])
-                    else float(row["precipitation_mm"])
-                ),
-
-                wind_speed_max_kmh=(
-                    None if pd.isna(row["wind_speed_max_kmh"])
-                    else float(row["wind_speed_max_kmh"])
-                ),
-
-                weather_code=(
-                    None if pd.isna(row["weather_code"])
-                    else int(row["weather_code"])
-                )
+                temperature_max_c=row["temperature_max_c"],
+                temperature_min_c=row["temperature_min_c"],
+                temperature_mean_c=row["temperature_mean_c"],
+                precipitation_mm=row["precipitation_mm"],
+                wind_speed_max_kmh=row["wind_speed_max_kmh"],
+                weather_code=row["weather_code"]
             )
 
-            valid += 1
+            if (
+                record.precipitation_mm is not None
+                and record.precipitation_mm < 0
+            ):
+                raise ValueError("Negative precipitation")
 
-        except ValidationError:
-            invalid += 1
+            if (
+                record.wind_speed_max_kmh is not None
+                and record.wind_speed_max_kmh < 0
+            ):
+                raise ValueError("Negative wind speed")
 
-    print("Valid records:", valid)
-    print("Invalid records:", invalid)
+            if (
+                record.temperature_min_c is not None
+                and record.temperature_max_c is not None
+                and record.temperature_min_c > record.temperature_max_c
+            ):
+                raise ValueError("Minimum temperature exceeds maximum")
+
+            valid_records.append(index)
+
+        except (ValidationError, ValueError, TypeError) as error:
+            invalid_records.append(index)
+            print(f"Invalid record at row {index}: {error}")
+
+    print("Valid records:", len(valid_records))
+    print("Invalid records:", len(invalid_records))
+
+    return df.loc[valid_records].copy()
 
 
 # --------------------------------------------------
@@ -249,13 +221,9 @@ def clean_data(df):
 
     print("\n========== CLEAN ==========")
 
-    print(
-        "Missing values before cleaning:"
-    )
-
+    print("Missing values before cleaning:")
     print(df.isnull().sum())
 
-    # Interpolate numerical missing values
     numeric_columns = [
         "temperature_max_c",
         "temperature_min_c",
@@ -269,40 +237,42 @@ def clean_data(df):
         .interpolate(limit_direction="both")
     )
 
-    # Weather code can use nearest available value
     df["weather_code"] = (
-        df["weather_code"]
-        .ffill()
-        .bfill()
+        df["weather_code"].ffill().bfill()
     )
 
-    print(
-        "\nMissing values after cleaning:"
-    )
-
+    print("\nMissing values after cleaning:")
     print(df.isnull().sum())
 
     return df
 
 
 # --------------------------------------------------
-# LOAD
+# LOAD — CSV + SQLITE DATABASE
 # --------------------------------------------------
 
 def load_data(df):
 
     print("\n========== LOAD ==========")
 
-    filename = "weather_lahore.csv"
+    # Save CSV
+    df.to_csv(CSV_PATH, index=False)
 
-    df.to_csv(
-        filename,
-        index=False
-    )
+    print(f"CSV saved: {CSV_PATH.name}")
 
-    print(
-        f"Data successfully saved to {filename}"
-    )
+    # Save SQLite database
+    with sqlite3.connect(DB_PATH) as connection:
+
+        df.to_sql(
+            "weather_records",
+            connection,
+            if_exists="replace",
+            index=False
+        )
+
+    print(f"SQLite database saved: {DB_PATH.name}")
+    print("Table created: weather_records")
+    print("Database records:", len(df))
 
 
 # --------------------------------------------------
@@ -315,17 +285,10 @@ def quality_report(df):
 
     print("Rows:", df.shape[0])
     print("Columns:", df.shape[1])
-
-    print(
-        "Duplicate rows:",
-        df.duplicated().sum()
-    )
+    print("Duplicate rows:", df.duplicated().sum())
 
     print("\nMissing values:")
-
-    print(
-        df.isnull().sum()
-    )
+    print(df.isnull().sum())
 
 
 # --------------------------------------------------
@@ -338,36 +301,30 @@ def main():
     print("LAHORE WEATHER ETL PIPELINE")
     print("=" * 55)
 
-    print(
-        f"Location: {CITY}"
-    )
+    print(f"Location: {CITY}")
+    print(f"Period: {START_DATE} to {END_DATE}")
 
-    print(
-        f"Period: {START_DATE} to {END_DATE}"
-    )
-
-    # Extract
     data = extract_data()
 
     if data is None:
         return
 
-    # Transform
     df = transform_data(data)
 
-    if df is None:
+    if df is None or df.empty:
+        print("No records available.")
         return
 
-    # Validate
-    validate_data(df)
+    df = validate_data(df)
 
-    # Clean
+    if df.empty:
+        print("No valid records available.")
+        return
+
     df = clean_data(df)
 
-    # Quality report
     quality_report(df)
 
-    # Load
     load_data(df)
 
     print("\n" + "=" * 55)
